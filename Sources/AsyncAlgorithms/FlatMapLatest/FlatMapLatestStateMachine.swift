@@ -525,13 +525,38 @@ where Base.Element: Sendable, Inner.Element: Sendable {
 
   mutating func outerThrew(_ error: Error) -> Action {
     switch state {
-    case .running(let outerTask, let outerCont, let innerTask, let innerCont, let downstreamCont, _, _, _):
-      state = .finished
-      let action: Action = .cancelTasks(outerTask, innerTask, outerCont, innerCont)
-
+    case .running(
+      let outerTask,
+      let outerCont,
+      let innerTask,
+      let innerCont,
+      let downstreamCont,
+      var buffer,
+      let generation,
+      _
+    ):
       guard let downstreamCont = downstreamCont else {
-        return action
+        // No consumer is waiting: keep the failure, after any buffered
+        // elements, for the next call to `next()` instead of finishing. With
+        // no tasks and `outerFinished` set, `next()` finishes the sequence
+        // once the buffer has been drained.
+        buffer.append(.failure(error))
+        state = .running(
+          outerTask: nil,
+          outerContinuation: nil,
+          innerTask: nil,
+          innerContinuation: nil,
+          downstreamContinuation: nil,
+          buffer: buffer,
+          // Bump the generation so callbacks from the cancelled inner task
+          // are treated as stale and cannot overwrite the stored failure.
+          generation: generation &+ 1,
+          outerFinished: true
+        )
+        return .cancelTasks(outerTask, innerTask, outerCont, innerCont)
       }
+
+      state = .finished
       return .resumeDownstream(downstreamCont, .failure(error))
 
     default:
