@@ -143,7 +143,7 @@ extension MultiProducerSingleConsumerAsyncChannel {
       /// high and low watermarks.
       ///
       /// - Parameters:
-      ///   - low: When the buffered element count drops below this watermark, the channel resumes suspended producers.
+      ///   - low: When the buffered element count drops below this watermark, or the buffer is empty, the channel resumes suspended producers.
       ///   - high: When the buffered element count rises above this watermark, the channel suspends new writes.
       @inlinable
       public static func watermark(low: Int, high: Int) -> BackpressureStrategy {
@@ -158,7 +158,7 @@ extension MultiProducerSingleConsumerAsyncChannel {
       /// high and low watermarks, weighted by a per-element water level.
       ///
       /// - Parameters:
-      ///   - low: When the water level drops below this watermark, the channel resumes suspended producers.
+      ///   - low: When the water level drops below this watermark, or reaches 0, the channel resumes suspended producers.
       ///   - high: When the water level rises above this watermark, the channel suspends new writes.
       ///   - waterLevelForElement: A closure that returns the water-level
       ///     contribution of a single element. The channel calls this closure
