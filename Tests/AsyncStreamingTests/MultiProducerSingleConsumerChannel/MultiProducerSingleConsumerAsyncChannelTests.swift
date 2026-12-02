@@ -77,6 +77,49 @@ struct MultiProducerSingleConsumerAsyncChannelTests {
 
   @available(macOS 27.0, iOS 27.0, watchOS 27.0, tvOS 27.0, visionOS 27.0, *)
   @Test
+  func writeResumesOnceDrainedWhenLowWatermarkIsZero() async throws {
+    try await withThrowingTaskGroup(of: String.self) { group in
+      try await MultiProducerSingleConsumerAsyncChannel.withChannel(
+        of: Int.self,
+        backpressureStrategy: .watermark(low: 0, high: 1)
+      ) { channel, source in
+        var channel = channel
+        var source = source
+        group.addTask {
+          var writeBuffer = UniqueArray<Int>(minimumCapacity: 2)
+          writeBuffer.append(1)
+          writeBuffer.append(2)
+          // Two elements are above the high watermark, so this suspends until
+          // the reader drains the channel.
+          try await source.write(buffer: &writeBuffer)
+          return "write"
+        }
+        group.addTask {
+          try await Task.sleep(nanoseconds: 10_000_000)
+          var collected: [Int] = []
+          try await channel.read { buffer, _ in
+            var consumer = buffer.consumeAll()
+            while let v = consumer.next() { collected.append(v) }
+          }
+          #expect(collected == [1, 2])
+          return "read"
+        }
+        group.addTask {
+          try await Task.sleep(nanoseconds: 5_000_000_000)
+          return "timeout"
+        }
+        var finished: [String] = []
+        while finished.count < 2, let next = try await group.next() {
+          finished.append(next)
+        }
+        group.cancelAll()
+        #expect(Set(finished) == ["write", "read"], "the writer was not resumed after the reader drained the channel")
+      }
+    }
+  }
+
+  @available(macOS 27.0, iOS 27.0, watchOS 27.0, tvOS 27.0, visionOS 27.0, *)
+  @Test
   func readThrowsCancellationWhenTaskStartsCancelled() async {
     await withTaskGroup(of: Void.self) { group in
       group.cancelAll()

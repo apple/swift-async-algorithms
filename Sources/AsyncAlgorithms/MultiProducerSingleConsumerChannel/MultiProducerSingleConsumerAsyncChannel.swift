@@ -228,7 +228,7 @@ extension MultiProducerSingleConsumerAsyncChannel {
       /// A backpressure strategy using a high and low watermark to suspend and resume production respectively.
       ///
       /// - Parameters:
-      ///   - low: When the number of buffered elements drops below the low watermark, producers will be resumed.
+      ///   - low: When the number of buffered elements drops below the low watermark, or the buffer is empty, producers will be resumed.
       ///   - high: When the number of buffered elements rises above the high watermark, producers will be suspended.
       public static func watermark(low: Int, high: Int) -> BackpressureStrategy {
         .init(
@@ -241,7 +241,7 @@ extension MultiProducerSingleConsumerAsyncChannel {
       /// A backpressure strategy using a high and low watermark to suspend and resume production respectively.
       ///
       /// - Parameters:
-      ///   - low: When the number of buffered elements drops below the low watermark, producers will be resumed.
+      ///   - low: When the water level drops below the low watermark, or reaches 0, producers will be resumed.
       ///   - high: When the number of buffered elements rises above the high watermark, producers will be suspended.
       ///   - waterLevelForElement: A closure used to compute the contribution of each buffered element to the current water level.
       ///
