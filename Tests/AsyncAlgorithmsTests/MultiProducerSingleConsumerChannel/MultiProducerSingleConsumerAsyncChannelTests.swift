@@ -862,6 +862,61 @@ final class MultiProducerSingleConsumerAsyncChannelTests: XCTestCase {
 
   }
 
+  func testBackpressure_whenLowWatermarkIsZero_resumesProducerOnceDrained() async throws {
+    var channelAndSource = MultiProducerSingleConsumerAsyncChannel.makeChannel(
+      of: Int.self,
+      backpressureStrategy: .watermark(low: 0, high: 1)
+    )
+    var channel = channelAndSource.takeChannel()
+    var source = consume channelAndSource.source
+
+    let (producerStream, producerSource) = AsyncThrowingStream<Void, Error>.makeStream()
+
+    // The buffer reaches the high watermark so the producer has to wait.
+    let writeResult = try { try source.send(1) }()
+    switch consume writeResult {
+    case .produceMore:
+      XCTFail("Expected enqueueCallback")
+    case .enqueueCallback(var callbackHandle):
+      callbackHandle.enqueueCallback { result in
+        producerSource.yield(with: result)
+      }
+    }
+
+    // Draining the buffer must let the producer continue.
+    let element = await channel.next()
+    XCTAssertEqual(element, 1)
+    producerSource.finish()
+
+    let resumed = try await producerStream.first { _ in true }
+    XCTAssertNotNil(resumed, "The producer was not resumed after the buffer drained")
+  }
+
+  func testBackpressure_whenLowWatermarkIsZero_andConsumerIsWaiting() async throws {
+    try await withThrowingTaskGroup(of: Int?.self) { group in
+      var channelAndSource = MultiProducerSingleConsumerAsyncChannel.makeChannel(
+        of: Int.self,
+        backpressureStrategy: .watermark(low: 0, high: 5)
+      )
+      var channel = channelAndSource.takeChannel()
+      var source = consume channelAndSource.source
+
+      group.addTask {
+        await channel.next()
+      }
+
+      // This is always going to be a bit racy since we need the call to next() suspend
+      try await Task.sleep(for: .seconds(0.5))
+
+      // The element goes straight to the waiting consumer, so the buffer is empty
+      // and the producer must not be asked to wait.
+      let writeResult = try { try source.send(1) }()
+      writeResult.assertIsProducerMore()
+      let element = try await group.next()
+      XCTAssertEqual(element, 1)
+    }
+  }
+
   // MARK: - Backpressure
 
   func testBackpressure() async throws {

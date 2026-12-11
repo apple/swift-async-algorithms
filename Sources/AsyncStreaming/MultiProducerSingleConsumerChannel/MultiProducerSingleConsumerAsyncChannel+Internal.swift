@@ -70,7 +70,10 @@ extension MultiProducerSingleConsumerAsyncChannel {
           self._currentWatermark -= buffer.count
         }
         precondition(self._currentWatermark >= 0)
-        return self._currentWatermark < self._low
+        // Demand again once below the low watermark or fully drained. The second
+        // check matters when the low watermark is 0: the level can never drop
+        // below it, so suspended producers would never be resumed.
+        return self._currentWatermark < self._low || self._currentWatermark == 0
       }
     }
 

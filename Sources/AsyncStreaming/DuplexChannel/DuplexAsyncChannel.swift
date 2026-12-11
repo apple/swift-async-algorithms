@@ -186,8 +186,8 @@ extension DuplexAsyncChannel {
     ///
     /// - Parameters:
     ///   - low: When the buffered element count drops below this
-    ///     watermark, the channel resumes suspended producers in that
-    ///     direction.
+    ///     watermark, or the buffer is empty, the channel resumes suspended
+    ///     producers in that direction.
     ///   - high: When the buffered element count rises above this
     ///     watermark, the channel suspends new writes in that direction.
     @inlinable
@@ -203,8 +203,8 @@ extension DuplexAsyncChannel {
     /// on high and low watermarks, weighted by a per-element water level.
     ///
     /// - Parameters:
-    ///   - low: When the water level drops below this watermark, the
-    ///     channel resumes suspended producers in that direction.
+    ///   - low: When the water level drops below this watermark, or reaches
+    ///     0, the channel resumes suspended producers in that direction.
     ///   - high: When the water level rises above this watermark, the
     ///     channel suspends new writes in that direction.
     ///   - waterLevelForElement: A closure that returns the water-level
