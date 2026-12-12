@@ -17,14 +17,18 @@ final class DebounceStorage<Base: AsyncSequence & Sendable, C: Clock>: Sendable 
   private let stateMachine: ManagedCriticalState<DebounceStateMachine<Base, C>>
   /// The interval to debounce.
   private let interval: C.Instant.Duration
+  /// The maximum time an element can be held back.
+  private let maxWait: C.Instant.Duration?
   /// The tolerance for the clock.
   private let tolerance: C.Instant.Duration?
   /// The clock.
   private let clock: C
 
-  init(base: Base, interval: C.Instant.Duration, tolerance: C.Instant.Duration?, clock: C) {
+  init(base: Base, interval: C.Instant.Duration, maxWait: C.Instant.Duration?, tolerance: C.Instant.Duration?, clock: C)
+  {
     self.stateMachine = .init(.init(base: base, clock: clock, interval: interval))
     self.interval = interval
+    self.maxWait = maxWait
     self.tolerance = tolerance
     self.clock = clock
   }
@@ -172,8 +176,10 @@ final class DebounceStorage<Base: AsyncSequence & Sendable, C: Clock>: Sendable 
             // request a new element from the upstream
             if let element = try await iterator.next() {
               let action = self.stateMachine.withCriticalRegion {
-                let deadline = self.clock.now.advanced(by: self.interval)
-                return $0.elementProduced(element, deadline: deadline)
+                let now = self.clock.now
+                let deadline = now.advanced(by: self.interval)
+                let maxDeadline = self.maxWait.map { now.advanced(by: $0) }
+                return $0.elementProduced(element, deadline: deadline, maxDeadline: maxDeadline)
               }
 
               switch action {
