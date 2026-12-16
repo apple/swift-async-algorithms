@@ -621,12 +621,274 @@ final class TestShare: XCTestCase {
     XCTAssertEqual(results1, [1, 2, 3, 4, 5])
     XCTAssertEqual(results2, [])  // Should be empty since source is exhausted
   }
+
+  // MARK: - Finished Base Iterator Tests
+
+  func test_share_does_not_call_base_next_after_base_ends() async {
+    for (label, policy) in Self.bufferingPolicies {
+      let state = ManagedCriticalState(BaseProbeState())
+      let shared = ProbeSequence(count: 3, state: state).share(bufferingPolicy: policy)
+
+      var iterator = shared.makeAsyncIterator()
+      var elements = [Int]()
+      while let element = await iterator.next(isolation: nil) {
+        elements.append(element)
+      }
+      XCTAssertEqual(elements, [1, 2, 3], label)
+
+      // Let the iteration task settle onto its wait before asking for more
+      // values. On the unfixed implementation each call below wakes that wait
+      // and makes it call the finished base's next() again.
+      try? await Task.sleep(for: .milliseconds(20))
+
+      for _ in 0..<3 {
+        let element = await iterator.next(isolation: nil)
+        XCTAssertNil(element, label)
+      }
+      for _ in 0..<3 {
+        var late = shared.makeAsyncIterator()
+        let element = await late.next(isolation: nil)
+        XCTAssertNil(element, label)
+      }
+
+      // Give a regression in the iteration loop time to ask the base again.
+      try? await Task.sleep(for: .milliseconds(100))
+      let probe = state.withCriticalRegion { $0 }
+      XCTAssertEqual(
+        probe.postEndCallCount,
+        0,
+        "\(label): share() called the base's next() again after it returned nil"
+      )
+      XCTAssertEqual(
+        probe.nextCallCount,
+        4,
+        "\(label): share() did not call the base's next() exactly once per element and once for the end"
+      )
+    }
+  }
+
+  func test_share_releases_base_iterator_after_base_ends() async {
+    for (label, policy) in Self.bufferingPolicies {
+      let state = ManagedCriticalState(BaseProbeState())
+      let shared = ProbeSequence(count: 3, state: state).share(bufferingPolicy: policy)
+
+      var iterator = shared.makeAsyncIterator()
+      var elements = [Int]()
+      while let element = await iterator.next(isolation: nil) {
+        elements.append(element)
+      }
+      XCTAssertEqual(elements, [1, 2, 3], label)
+
+      // The base has finished, so its iterator must be released while the
+      // shared sequence and the shared iterator are still alive.
+      let released = await waitUntil {
+        state.withCriticalRegion { $0.iteratorReleaseCount } == 1
+      }
+      XCTAssertTrue(released, "\(label): the finished base iterator was not released")
+
+      // Keep the shared sequence and the iterator alive and use the iterator
+      // after the end: the base must stay released and untouched.
+      _ = shared
+      let afterEnd = await iterator.next(isolation: nil)
+      XCTAssertNil(afterEnd, label)
+      try? await Task.sleep(for: .milliseconds(50))
+      let probe = state.withCriticalRegion { $0 }
+      XCTAssertEqual(probe.iteratorReleaseCount, 1, "\(label): the base iterator was unexpectedly recreated")
+      XCTAssertEqual(probe.postEndCallCount, 0, "\(label): share() called the finished base's next() again")
+    }
+  }
+
+  func test_share_slow_consumer_reads_buffered_elements_after_base_ends() async {
+    let scenarios:
+      [(label: String, policy: AsyncBufferSequencePolicy, count: Int, expectedFast: [Int], expectedSlow: [Int])] = [
+        (".bounded(0)", .bounded(0), 5, [1, 2, 3, 4, 5], [1, 2, 3, 4, 5]),
+        (".bounded(2)", .bounded(2), 1, [1], [1]),
+        (".bounded(3)", .bounded(3), 2, [1, 2], [1, 2]),
+        (".unbounded", .unbounded, 5, [1, 2, 3, 4, 5], [1, 2, 3, 4, 5]),
+        (".bufferingOldest(2)", .bufferingOldest(2), 5, [1, 2], [1, 2]),
+        (".bufferingLatest(2)", .bufferingLatest(2), 5, [1, 2], [4, 5]),
+      ]
+
+    for (label, policy, count, expectedFast, expectedSlow) in scenarios {
+      let state = ManagedCriticalState(BaseProbeState())
+      let shared = ProbeSequence(count: count, state: state).share(bufferingPolicy: policy)
+
+      // Both sides exist from the start. The fast side drains the base to its
+      // end before the slow side has asked for a single element.
+      var fast = shared.makeAsyncIterator()
+      var slow = shared.makeAsyncIterator()
+      var fastElements = [Int]()
+      while let element = await fast.next(isolation: nil) {
+        fastElements.append(element)
+      }
+      XCTAssertEqual(fastElements, expectedFast, "\(label): unexpected elements for the fast consumer")
+
+      // The base has ended. Let the iteration task settle before the slow
+      // consumer catches up on the buffered elements.
+      try? await Task.sleep(for: .milliseconds(20))
+
+      var slowElements = [Int]()
+      while let element = await slow.next(isolation: nil) {
+        slowElements.append(element)
+      }
+      XCTAssertEqual(slowElements, expectedSlow, label)
+
+      // Reading past the end keeps returning nil without touching the base.
+      let afterEnd = await slow.next(isolation: nil)
+      XCTAssertNil(afterEnd, label)
+
+      try? await Task.sleep(for: .milliseconds(100))
+      let probe = state.withCriticalRegion { $0 }
+      XCTAssertEqual(
+        probe.postEndCallCount,
+        0,
+        "\(label): reading the buffer woke the finished base and called its next() again"
+      )
+    }
+  }
+
+  func test_share_concurrent_consumers_and_post_end_calls() async {
+    for (label, policy) in Self.bufferingPolicies {
+      let state = ManagedCriticalState(BaseProbeState())
+      let shared = ProbeSequence(count: 5, state: state).share(bufferingPolicy: policy)
+
+      let collected = await withTaskGroup(of: [Int].self) { group in
+        for _ in 0..<8 {
+          group.addTask {
+            var iterator = shared.makeAsyncIterator()
+            var elements = [Int]()
+            while let element = await iterator.next(isolation: nil) {
+              elements.append(element)
+            }
+            return elements
+          }
+        }
+        var all = [[Int]]()
+        for await elements in group {
+          all.append(elements)
+        }
+        return all
+      }
+
+      for elements in collected {
+        XCTAssertEqual(elements, elements.sorted(), "\(label): a consumer saw elements out of order: \(elements)")
+        XCTAssertEqual(Set(elements).count, elements.count, "\(label): a consumer saw a duplicate: \(elements)")
+        XCTAssertTrue(
+          elements.allSatisfy { (1...5).contains($0) },
+          "\(label): a consumer saw an unexpected element: \(elements)"
+        )
+      }
+      XCTAssertTrue(collected.contains { !$0.isEmpty }, "\(label): no consumer received an element")
+
+      // The base has finished. Concurrent calls on new iterators after the
+      // end must all return nil without waking the base.
+      await withTaskGroup(of: Int?.self) { group in
+        for _ in 0..<32 {
+          group.addTask {
+            var iterator = shared.makeAsyncIterator()
+            return await iterator.next(isolation: nil)
+          }
+        }
+        for await element in group {
+          XCTAssertNil(element, label)
+        }
+      }
+
+      try? await Task.sleep(for: .milliseconds(100))
+      let probe = state.withCriticalRegion { $0 }
+      XCTAssertEqual(probe.postEndCallCount, 0, "\(label): concurrent post-end calls woke the finished base")
+      XCTAssertEqual(probe.nextCallCount, 6, "\(label): share() did not stop at the end of the base")
+    }
+  }
+
+  /// Runs `condition` until it is true or `timeout` elapses.
+  private func waitUntil(
+    timeout: Duration = .seconds(2),
+    _ condition: @Sendable () -> Bool
+  ) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+      if condition() {
+        return true
+      }
+      try? await Task.sleep(for: .milliseconds(5))
+    }
+    return condition()
+  }
+
+  private static let bufferingPolicies: [(label: String, policy: AsyncBufferSequencePolicy)] = [
+    (".bounded(0)", .bounded(0)),
+    (".bounded(1)", .bounded(1)),
+    (".bounded(3)", .bounded(3)),
+    (".unbounded", .unbounded),
+    (".bufferingOldest(2)", .bufferingOldest(2)),
+    (".bufferingLatest(2)", .bufferingLatest(2)),
+  ]
 }
 
 // MARK: - Helper Types
 
 private enum TestError: Error, Equatable {
   case failure
+}
+
+private struct BaseProbeState: Sendable {
+  var nextCallCount = 0
+  var postEndCallCount = 0
+  var iteratorReleaseCount = 0
+}
+
+/// A base sequence that yields `1...count` and then `nil`. It records every
+/// call to `next()` after it has already returned `nil`, and when its iterator
+/// is released. `share()` creates the iterator eagerly, so a release count of
+/// one means the shared iteration no longer holds the base iterator.
+private struct ProbeSequence: AsyncSequence, Sendable {
+  let count: Int
+  let state: ManagedCriticalState<BaseProbeState>
+
+  struct Iterator: AsyncIteratorProtocol {
+    let count: Int
+    let state: ManagedCriticalState<BaseProbeState>
+    var current = 0
+    var finished = false
+    private let lifetime: IteratorLifetime
+
+    init(count: Int, state: ManagedCriticalState<BaseProbeState>) {
+      self.count = count
+      self.state = state
+      self.lifetime = IteratorLifetime(state: state)
+    }
+
+    mutating func next() async -> Int? {
+      state.withCriticalRegion { $0.nextCallCount += 1 }
+      if finished {
+        state.withCriticalRegion { $0.postEndCallCount += 1 }
+        return nil
+      }
+      if current == count {
+        finished = true
+        return nil
+      }
+      current += 1
+      return current
+    }
+  }
+
+  func makeAsyncIterator() -> Iterator {
+    Iterator(count: count, state: state)
+  }
+}
+
+private final class IteratorLifetime: Sendable {
+  let state: ManagedCriticalState<BaseProbeState>
+
+  init(state: ManagedCriticalState<BaseProbeState>) {
+    self.state = state
+  }
+
+  deinit {
+    state.withCriticalRegion { $0.iteratorReleaseCount += 1 }
+  }
 }
 
 #endif
