@@ -580,11 +580,15 @@ where Base.Element: Sendable, Base: SendableMetatype, Base.AsyncIterator: Sendab
       var iterator = factory()
       do {
         while await iterate() {
-          if let element = try await iterator.next() {
-            emit(.success(element))
-          } else {
+          guard let element = try await iterator.next() else {
+            // The base has finished. Leave the iteration loop here so the
+            // finished iterator is neither asked for another element nor kept
+            // alive while waiting for demand. Consumers still receive any
+            // elements left in the buffer and then nil from the shared state.
             emit(.success(nil))
+            return
           }
+          emit(.success(element))
         }
       } catch {
         emit(.failure(error as! Failure))
