@@ -32,14 +32,14 @@ extension AsyncSequence {
 
   public func debounce<C: Clock>(
     for interval: C.Instant.Duration,
-    maxWait: C.Instant.Duration,
+    maximumInterval: C.Instant.Duration,
     tolerance: C.Instant.Duration? = nil,
     clock: C
   ) -> AsyncDebounceSequence<Self, C>
 
   public func debounce(
     for interval: Duration,
-    maxWait: Duration,
+    maximumInterval: Duration,
     tolerance: Duration? = nil
   ) -> AsyncDebounceSequence<Self, ContinuousClock>
 }
@@ -55,13 +55,13 @@ In this case it transforms a potentially fast asynchronous sequence of events in
 
 ### Bounding the wait
 
-Because every new element restarts the quiescence period, a source that never stays quiet for the whole interval is never emitted. For example, a progress value produced every 500 milliseconds is never emitted by `debounce(for: .seconds(1))` until the source finishes. When the consumer still needs to see values at a regular cadence while the source is busy, the `maxWait` parameter bounds how long an element can be held back.
+Because every new element restarts the quiescence period, a source that never stays quiet for the whole interval is never emitted. For example, a progress value produced every 500 milliseconds is never emitted by `debounce(for: .seconds(1))` until the source finishes. When the source stays busy, the `maximumInterval` parameter caps the debounce deadline.
 
 ```swift
-fastEvents.debounce(for: .seconds(1), maxWait: .seconds(5))
+fastEvents.debounce(for: .seconds(1), maximumInterval: .seconds(5))
 ```
 
-The latest element is emitted either after 1 second with no events, or 5 seconds after the first element that has not been emitted yet, whichever happens first. After an emission, the next element starts a new maximum wait period. Nothing is emitted when the first element arrives, so unlike `throttle` there is no leading edge. If `maxWait` is shorter than `interval`, an element is never held back longer than `maxWait`.
+The debounce deadline is the earlier of 1 second after the latest event or 5 seconds after the first pending event. Delivery still depends on downstream demand and clock tolerance. After an emission, the next event starts a new batch. There is no separate leading-edge emission. If `maximumInterval` is shorter than `interval`, the cap determines the deadline.
 
 ## Detailed Design
 

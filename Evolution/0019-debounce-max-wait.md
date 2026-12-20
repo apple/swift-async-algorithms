@@ -1,16 +1,15 @@
-# Debounce Max Wait
+# Debounce Maximum Interval
 
-* Proposal: [SAA-0019](https://github.com/apple/swift-async-algorithms/blob/main/Evolution/0019-debounce-max-wait.md)
+* Proposal: SAA-0019 (provisional)
 * Author(s): [Ricky Witherspoon](https://github.com/Rspoon3)
 * Status: **Proposed**
-* Implementation: [Source](https://github.com/apple/swift-async-algorithms/blob/main/Sources/AsyncAlgorithms/Debounce/AsyncDebounceSequence.swift) |
-[Tests](https://github.com/apple/swift-async-algorithms/blob/main/Tests/AsyncAlgorithmsTests/TestDebounce.swift)
+* Implementation: [Pull request #489](https://github.com/apple/swift-async-algorithms/pull/489)
 * Decision Notes:
 * Bugs:
 
 ## Introduction
 
-`debounce` only emits after its source has been quiet for a full interval. This proposal adds an optional `maxWait` that bounds how long an element can be held back, so a source that never goes quiet is still emitted regularly.
+`debounce` only emits after its source has been quiet for a full interval. This proposal adds overloads with a `maximumInterval` that caps the debounce deadline, so a busy source can emit without first going quiet.
 
 ## Motivation
 
@@ -32,28 +31,28 @@ The traffic is bursty. At 3 a.m. a car passes every few minutes, and each one is
 
 ## Proposed Solution
 
-Add `maxWait` to `debounce`. The latest element is emitted after the quiescence period, or once `maxWait` has elapsed since the first element that has not been emitted yet, whichever comes first.
+Add `maximumInterval` to `debounce`. With downstream demand, the latest element is eligible for emission after the quiescence period or once `maximumInterval` has elapsed since the first pending element, whichever comes first.
 
 ```swift
-for await tally in tallies.debounce(for: .seconds(5), maxWait: .seconds(60)) {
+for await tally in tallies.debounce(for: .seconds(5), maximumInterval: .seconds(60)) {
   try await studyStore.save(tally)
 }
 ```
 
-At night nothing changes: each car is checkpointed 5 seconds after it passes. During rush hour the tally is checkpointed at least every 60 seconds, so a crash loses at most about a minute of counts. When traffic dies down, the final tally is checkpointed after 5 seconds of quiet. A single car still waits for the quiescence period, so there is no leading edge as with `throttle`.
+When the consumer is ready, the tally becomes eligible for a checkpoint after 5 seconds of quiet or after 60 seconds of sustained traffic. The cap is on the debounce timer, not on the time to write a checkpoint. A slow consumer or a slow disk can increase the time between writes. Unlike `throttle`, there is no separate leading-edge emission.
 
 ```swift
 extension AsyncSequence {
   public func debounce<C: Clock>(
     for interval: C.Instant.Duration,
-    maxWait: C.Instant.Duration,
+    maximumInterval: C.Instant.Duration,
     tolerance: C.Instant.Duration? = nil,
     clock: C
   ) -> AsyncDebounceSequence<Self, C>
 
   public func debounce(
     for interval: Duration,
-    maxWait: Duration,
+    maximumInterval: Duration,
     tolerance: Duration? = nil
   ) -> AsyncDebounceSequence<Self, ContinuousClock>
 }
@@ -61,13 +60,13 @@ extension AsyncSequence {
 
 ## Detailed Design
 
-The returned type is the existing `AsyncDebounceSequence`; its behavior without `maxWait` is unchanged.
+The returned type is the existing `AsyncDebounceSequence`; its behavior without `maximumInterval` is unchanged.
 
-When an element arrives and no earlier element is waiting, it starts a batch and the instant `maxWait` after it becomes the batch's maximum deadline. Later elements in the same batch replace the pending element and extend the quiescence deadline, but never past the maximum deadline. When the deadline is reached the latest element is emitted and the next element starts a new batch.
+When an element arrives and no earlier element is waiting, it starts a batch and the instant `maximumInterval` after it becomes the batch's maximum deadline. Later elements in the same batch replace the pending element and extend the quiescence deadline, but never past the maximum deadline. Once the deadline is reached, the latest element can be delivered subject to downstream demand and clock tolerance. After delivery, the next pending element starts a new batch.
 
 * If the base sequence finishes, the pending element is emitted immediately, as with `debounce` today.
 * If the base sequence throws, the error is rethrown immediately, as with `debounce` today.
-* If `maxWait` is shorter than `interval`, elements are emitted after `maxWait`.
+* If `maximumInterval` is shorter than `interval`, the cap determines the debounce deadline.
 * Elements are produced only in response to demand, so a slow consumer coalesces more elements into each emission.
 
 ## Effect on API Resilience
@@ -78,7 +77,9 @@ The new overloads are additive. The existing overloads and `AsyncDebounceSequenc
 
 ### Name
 
-`maxWait` follows lodash's `debounce(fn, wait, { maxWait })`. A throttle-style spelling such as a trailing-only `throttle` (RxJS `auditTime`, lodash `throttle(..., { leading: false })`) was considered, but it has no separate quiescence period, so the last value can be held for a full window after the source stops.
+The original `maxWait` spelling followed lodash's `debounce(fn, wait, { maxWait })`. The [pitch discussion](https://forums.swift.org/t/pitch-swift-async-algorithms-debounce-for/91293) suggested `maximumInterval` and a `ClosedRange<Duration>`. Separate labels distinguish the quiet period from the deadline cap; the debounce period itself does not range between the two values.
+
+A throttle-style spelling such as a trailing-only `throttle` (RxJS `auditTime`, lodash `throttle(..., { leading: false })`) was considered, but it has no separate quiescence period, so the last value can be held for a full window after the source stops.
 
 ### Chunking
 
