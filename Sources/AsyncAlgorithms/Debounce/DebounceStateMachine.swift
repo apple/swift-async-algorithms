@@ -22,7 +22,7 @@ struct DebounceStateMachine<Base: AsyncSequence & Sendable, C: Clock>: Sendable 
       task: Task<Void, Never>,
       upstreamContinuation: UnsafeContinuation<Void, Error>?,
       clockContinuation: UnsafeContinuation<C.Instant, Error>?,
-      bufferedElement: (element: Element, deadline: C.Instant)?
+      bufferedElement: (element: Element, deadline: C.Instant, maxDeadline: C.Instant?)?
     )
 
     /// The state once the downstream signalled demand but before we received
@@ -38,7 +38,7 @@ struct DebounceStateMachine<Base: AsyncSequence & Sendable, C: Clock>: Sendable 
       task: Task<Void, Never>,
       upstreamContinuation: UnsafeContinuation<Void, Error>?,
       downstreamContinuation: UnsafeContinuation<Result<Element?, Error>, Never>,
-      currentElement: (element: Element, deadline: C.Instant)
+      currentElement: (element: Element, deadline: C.Instant, maxDeadline: C.Instant?)
     )
 
     /// The state once any of the upstream sequences threw an `Error`.
@@ -205,7 +205,26 @@ struct DebounceStateMachine<Base: AsyncSequence & Sendable, C: Clock>: Sendable 
     )
   }
 
-  mutating func elementProduced(_ element: Element, deadline: C.Instant) -> ElementProducedAction? {
+  /// Returns the instant at which the current element must be emitted.
+  ///
+  /// This is the end of the quiescence period unless the maximum wait expires first.
+  private func emissionDeadline(deadline: C.Instant, maxDeadline: C.Instant?) -> C.Instant {
+    guard let maxDeadline else {
+      return deadline
+    }
+    return min(deadline, maxDeadline)
+  }
+
+  /// - Parameters:
+  ///   - element: The element that was produced by the upstream.
+  ///   - deadline: The end of the quiescence period that starts with this element.
+  ///   - maxDeadline: The instant at which the maximum wait expires if this element starts a new batch
+  ///     of elements that have not been emitted yet. It is ignored if the element extends a batch.
+  mutating func elementProduced(
+    _ element: Element,
+    deadline: C.Instant,
+    maxDeadline: C.Instant?
+  ) -> ElementProducedAction? {
     switch self.state {
     case .initial:
       // Child tasks that are producing elements are only created after we transitioned to `merging`
@@ -230,7 +249,11 @@ struct DebounceStateMachine<Base: AsyncSequence & Sendable, C: Clock>: Sendable 
         task: task,
         upstreamContinuation: upstreamContinuation,
         clockContinuation: clockContinuation,
-        bufferedElement: (element, deadline)
+        bufferedElement: (
+          element,
+          self.emissionDeadline(deadline: deadline, maxDeadline: maxDeadline),
+          maxDeadline
+        )
       )
 
       return .none
@@ -242,23 +265,35 @@ struct DebounceStateMachine<Base: AsyncSequence & Sendable, C: Clock>: Sendable 
         task: task,
         upstreamContinuation: nil,
         downstreamContinuation: downstreamContinuation,
-        currentElement: (element, deadline)
+        currentElement: (
+          element,
+          self.emissionDeadline(deadline: deadline, maxDeadline: maxDeadline),
+          maxDeadline
+        )
       )
 
-      let deadline = self.clock.now.advanced(by: self.interval)
+      let deadline = self.emissionDeadline(
+        deadline: self.clock.now.advanced(by: self.interval),
+        maxDeadline: maxDeadline
+      )
       return .resumeClockContinuation(
         clockContinuation: clockContinuation,
         deadline: deadline
       )
 
-    case .debouncing(let task, let upstreamContinuation, let downstreamContinuation, _):
+    case .debouncing(let task, let upstreamContinuation, let downstreamContinuation, let currentElement):
       // We just got another element and the Clock hasn't finished sleeping yet
-      // We just need to store the new element
+      // We just need to store the new element. The maximum wait keeps counting from the first element
+      // of the batch so we are carrying over its deadline.
       self.state = .debouncing(
         task: task,
         upstreamContinuation: upstreamContinuation,
         downstreamContinuation: downstreamContinuation,
-        currentElement: (element, deadline)
+        currentElement: (
+          element,
+          self.emissionDeadline(deadline: deadline, maxDeadline: currentElement.maxDeadline),
+          currentElement.maxDeadline
+        )
       )
 
       return .none

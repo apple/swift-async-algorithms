@@ -29,6 +29,19 @@ extension AsyncSequence {
     for interval: Duration, 
     tolerance: Duration? = nil
   ) -> AsyncDebounceSequence<Self, ContinuousClock>
+
+  public func debounce<C: Clock>(
+    for interval: C.Instant.Duration,
+    maximumInterval: C.Instant.Duration,
+    tolerance: C.Instant.Duration? = nil,
+    clock: C
+  ) -> AsyncDebounceSequence<Self, C>
+
+  public func debounce(
+    for interval: Duration,
+    maximumInterval: Duration,
+    tolerance: Duration? = nil
+  ) -> AsyncDebounceSequence<Self, ContinuousClock>
 }
 ```
 
@@ -39,6 +52,16 @@ fastEvents.debounce(for: .seconds(1))
 ```
 
 In this case it transforms a potentially fast asynchronous sequence of events into one that waits for a window of 1 second with no events to elapse before emitting a value.
+
+### Bounding the wait
+
+Because every new element restarts the quiescence period, a source that never stays quiet for the whole interval is never emitted. For example, a progress value produced every 500 milliseconds is never emitted by `debounce(for: .seconds(1))` until the source finishes. When the source stays busy, the `maximumInterval` parameter caps the debounce deadline.
+
+```swift
+fastEvents.debounce(for: .seconds(1), maximumInterval: .seconds(5))
+```
+
+The debounce deadline is the earlier of 1 second after the latest event or 5 seconds after the first pending event. Delivery still depends on downstream demand and clock tolerance. After an emission, the next event starts a new batch. There is no separate leading-edge emission. If `maximumInterval` is shorter than `interval`, the cap determines the deadline.
 
 ## Detailed Design
 

@@ -40,6 +40,65 @@ final class TestDebounce: XCTestCase {
     }
   }
 
+  func test_maximumInterval_flushesWhileElementsKeepArriving() throws {
+    guard #available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, *) else {
+      throw XCTSkip("Skipped due to Clock/Instant/Duration availability")
+    }
+    // Elements arrive every 2 steps, which is faster than the 3 step quiescence period, so a plain
+    // debounce would not emit anything until the input goes quiet. The maximum wait of 5 steps is counted from the
+    // first element that was not emitted yet: a@0 -> c@5, d@6 -> f@11, g@12 -> i@17.
+    validate {
+      "a-b-c-d-e-f-g-h-i---------|"
+      $0.inputs[0].debounce(for: .steps(3), maximumInterval: .steps(5), clock: $0.clock)
+      "-----c-----f-----i--------|"
+    }
+  }
+
+  func test_maximumInterval_emitsAfterQuiescenceWhenInputPauses() throws {
+    guard #available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, *) else {
+      throw XCTSkip("Skipped due to Clock/Instant/Duration availability")
+    }
+    // The quiescence period elapses long before the maximum wait so this behaves like a plain debounce.
+    validate {
+      "a-b---------c-----------|"
+      $0.inputs[0].debounce(for: .steps(3), maximumInterval: .steps(10), clock: $0.clock)
+      "-----b---------c--------|"
+    }
+  }
+
+  func test_maximumInterval_shorterThanIntervalEmitsAfterMaximumInterval() throws {
+    guard #available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, *) else {
+      throw XCTSkip("Skipped due to Clock/Instant/Duration availability")
+    }
+    validate {
+      "a---------|"
+      $0.inputs[0].debounce(for: .steps(5), maximumInterval: .steps(3), clock: $0.clock)
+      "---a------|"
+    }
+  }
+
+  func test_maximumInterval_finishEmitsLatestElementImmediately() throws {
+    guard #available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, *) else {
+      throw XCTSkip("Skipped due to Clock/Instant/Duration availability")
+    }
+    validate {
+      "a-b-|"
+      $0.inputs[0].debounce(for: .steps(3), maximumInterval: .steps(5), clock: $0.clock)
+      "----[b|]"
+    }
+  }
+
+  func test_maximumInterval_throwDoesntDebounce() throws {
+    guard #available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, *) else {
+      throw XCTSkip("Skipped due to Clock/Instant/Duration availability")
+    }
+    validate {
+      "a^"
+      $0.inputs[0].debounce(for: .steps(3), maximumInterval: .steps(5), clock: $0.clock)
+      "-^"
+    }
+  }
+
   func test_finishDoesntDebounce() throws {
     guard #available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, *) else {
       throw XCTSkip("Skipped due to Clock/Instant/Duration availability")
@@ -150,6 +209,18 @@ final class TestDebounce: XCTestCase {
 
     let throwingDebounce = [1].async.map { try throwOn(2, $0) }.debounce(for: .zero, clock: ContinuousClock())
     for try await _ in throwingDebounce {}
+  }
+
+  func test_maximumInterval_continuousClock() async throws {
+    guard #available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, *) else {
+      throw XCTSkip("Skipped due to Clock/Instant/Duration availability")
+    }
+
+    var elements = [Int]()
+    for await element in [1, 2, 3].async.debounce(for: .zero, maximumInterval: .zero) {
+      elements.append(element)
+    }
+    XCTAssertEqual(elements.last, 3)
   }
 
   func test_debounce_when_cancelled() async throws {
