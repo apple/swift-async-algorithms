@@ -73,6 +73,78 @@ final class MultiProducerSingleConsumerAsyncChannelTests: XCTestCase {
     }
   }
 
+  func testSourceDeinitialized_whenChanneling_andSuspendedProducer() async throws {
+    var channelAndSource = MultiProducerSingleConsumerAsyncChannel.makeChannel(
+      of: Int.self,
+      backpressureStrategy: .watermark(low: 1, high: 1)
+    )
+    var channel = channelAndSource.takeChannel()
+    var source = consume channelAndSource.source
+
+    nonisolated(unsafe) var didTerminate = false
+    source.setOnTerminationCallback {
+      didTerminate = true
+    }
+
+    nonisolated(unsafe) var callbackResult: Result<Void, Error>?
+    source.send(1) { result in
+      callbackResult = result
+    }
+    XCTAssertNil(callbackResult)
+
+    _ = consume source
+    XCTAssertFalse(didTerminate)
+    switch callbackResult {
+    case .failure(let error):
+      XCTAssertTrue(error is MultiProducerSingleConsumerAsyncChannelAlreadyFinishedError)
+    case .success:
+      XCTFail("Expected MultiProducerSingleConsumerAsyncChannelAlreadyFinishedError, got success")
+    case .none:
+      XCTFail("Expected onProduceMore callback to be invoked when the last source is deinited")
+    }
+
+    let element = await channel.next()
+    XCTAssertEqual(element, 1)
+    XCTAssertFalse(didTerminate)
+    let end = await channel.next()
+    XCTAssertNil(end)
+    XCTAssertTrue(didTerminate)
+  }
+
+  func testSourceDeinitialized_whenMultipleSources_andSuspendedProducer() async throws {
+    var channelAndSource = MultiProducerSingleConsumerAsyncChannel.makeChannel(
+      of: Int.self,
+      backpressureStrategy: .watermark(low: 1, high: 1)
+    )
+    var channel = channelAndSource.takeChannel()
+    var source1 = consume channelAndSource.source
+    let source2 = source1.makeAdditionalSource()
+
+    nonisolated(unsafe) var callbackResult: Result<Void, Error>?
+    source1.send(1) { result in
+      callbackResult = result
+    }
+    XCTAssertNil(callbackResult)
+
+    _ = consume source1
+    XCTAssertNil(callbackResult)
+
+    _ = consume source2
+    switch callbackResult {
+    case .failure(let error):
+      XCTAssertTrue(error is MultiProducerSingleConsumerAsyncChannelAlreadyFinishedError)
+    case .success:
+      XCTFail("Expected MultiProducerSingleConsumerAsyncChannelAlreadyFinishedError, got success")
+    case .none:
+      XCTFail("Expected onProduceMore callback to be invoked when the last source is deinited")
+    }
+
+    let element = await channel.next()
+    XCTAssertEqual(element, 1)
+    let end = await channel.next()
+    XCTAssertNil(end)
+  }
+
   func testSourceDeinitialized_whenMultipleSources() async throws {
     var channelAndSource = MultiProducerSingleConsumerAsyncChannel.makeChannel(
       of: Int.self,
