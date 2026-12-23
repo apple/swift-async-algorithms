@@ -250,6 +250,16 @@ extension MultiProducerSingleConsumerAsyncChannel {
 
         onTerminations.forEach { $0.1() }
 
+      case .resumeProducers(let producerContinuations):
+        for producerContinuation in producerContinuations {
+          switch producerContinuation {
+          case .closure(let onProduceMore):
+            onProduceMore(.failure(MultiProducerSingleConsumerAsyncChannelAlreadyFinishedError()))
+          case .continuation(let continuation):
+            continuation.resume(throwing: MultiProducerSingleConsumerAsyncChannelAlreadyFinishedError())
+          }
+        }
+
       case .none:
         break
       }
@@ -610,12 +620,15 @@ extension MultiProducerSingleConsumerAsyncChannel._Storage {
     /// Actions returned by `sourceDeinitialized()`.
     @usableFromInline
     enum SourceDeinitialized: Sendable {
-      /// Indicates that the consumer  should be resumed with the failure, the producers
-      /// should be resumed with an error and `onTermination`s should be called.
+      /// Indicates that the consumer should be resumed with the failure and `onTermination`s should be called.
       case resumeConsumerAndCallOnTerminations(
         consumerContinuation: UnsafeContinuation<Element?, Error>,
         failure: Failure?,
         onTerminations: _TinyArray<(UInt64, @Sendable () -> Void)>
+      )
+      /// Indicates that the producers should be resumed with an error.
+      case resumeProducers(
+        producerContinuations: _TinyArray<_MultiProducerSingleConsumerSuspendedProducer>
       )
     }
 
@@ -635,7 +648,7 @@ extension MultiProducerSingleConsumerAsyncChannel._Storage {
 
         guard let consumerContinuation = channeling.consumerContinuation else {
           // We don't have a suspended consumer so we are just going to mark
-          // the source as finished.
+          // the source as finished and terminate the current suspended producers.
           self = .init(
             state: .sourceFinished(
               .init(
@@ -649,7 +662,9 @@ extension MultiProducerSingleConsumerAsyncChannel._Storage {
             )
           )
 
-          return nil
+          return .resumeProducers(
+            producerContinuations: .init(channeling.suspendedProducers.lazy.map { $0.1 })
+          )
         }
         // We have a continuation, this means our buffer must be empty
         // Furthermore, we can now transition to finished
