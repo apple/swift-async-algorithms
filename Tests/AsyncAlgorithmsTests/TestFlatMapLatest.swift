@@ -184,6 +184,41 @@ final class TestFlatMapLatest: XCTestCase {
     }
     XCTAssertEqual(count, 0)
   }
+
+  func test_switches_to_latest_inner_without_pending_demand() async throws {
+    let (outer, outerContinuation) = AsyncStream<Int>.makeStream()
+    // Every inner sequence always has an element ready and never finishes.
+    let inners = (0..<3).map { index in
+      let (inner, innerContinuation) = AsyncStream<String>.makeStream()
+      for value in 0..<10 {
+        innerContinuation.yield("inner\(index)-\(value)")
+      }
+      return (stream: inner, continuation: innerContinuation)
+    }
+    let switchedToLast = expectation(description: "switched to the last inner sequence")
+    let transformed = outer.flatMapLatest { index in
+      if index == 2 {
+        switchedToLast.fulfill()
+      }
+      return inners[index].stream
+    }
+    var iterator = transformed.makeAsyncIterator()
+
+    outerContinuation.yield(0)
+    let first = await iterator.next(isolation: nil)
+    XCTAssertEqual(first, "inner0-0")
+
+    // The consumer is handling `first`, so no `next()` is pending while these arrive.
+    outerContinuation.yield(1)
+    outerContinuation.yield(2)
+    await fulfillment(of: [switchedToLast], timeout: 5)
+
+    let second = await iterator.next(isolation: nil)
+    XCTAssertEqual(second, "inner2-0")
+    let third = await iterator.next(isolation: nil)
+    XCTAssertEqual(third, "inner2-1")
+  }
+
   func test_concurrency_crash_repro() async throws {
     // This test simulates the exact race condition where an inner stream producer
     // mimics the behavior of Firestore/Combine publisher wrappers that might
