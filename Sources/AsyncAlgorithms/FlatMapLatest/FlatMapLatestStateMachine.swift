@@ -238,8 +238,10 @@ where Base.Element: Sendable, Inner.Element: Sendable {
       let generation,
       let outerFinished
     ):
-      // If we have downstream demand, resume immediately
-      if downstreamCont != nil {
+      // If we have downstream demand, resume immediately. While an inner sequence
+      // is active, keep reading even without demand: a new outer element has to
+      // replace that inner sequence before the next `next()` is served from it.
+      if downstreamCont != nil || innerTask != nil {
         return .resumeOuterContinuation(continuation)
       }
 
