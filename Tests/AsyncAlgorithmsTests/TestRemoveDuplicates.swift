@@ -55,6 +55,28 @@ final class TestRemoveDuplicates: XCTestCase {
     XCTAssertEqual(actual, expected)
   }
 
+  func test_removeDuplicates_with_throwing_closure_returns_nil_after_error() async throws {
+    let sequence = [1, 2, -1, 5].async.removeDuplicates { prev, next in
+      let next = try throwOn(-1, next)
+      return prev == next
+    }
+    var iterator = sequence.makeAsyncIterator()
+    var actual = [Int]()
+
+    do {
+      while let item = try await iterator.next() {
+        actual.append(item)
+      }
+      XCTFail()
+    } catch {
+      XCTAssertEqual(Failure(), error as? Failure)
+    }
+    XCTAssertEqual(actual, [1, 2])
+
+    let pastFailure = try await iterator.next()
+    XCTAssertNil(pastFailure)
+  }
+
   func test_removeDuplicates_with_throwing_upstream() async {
     let source = [1, 2, 2, 2, 3, -1, 5, 6, 5, 5]
     let expected = [1, 2, 3]
