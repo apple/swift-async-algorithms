@@ -326,6 +326,9 @@ where Base.Element: Sendable, Base: SendableMetatype, Base.AsyncIterator: Sendab
             buffer.append(element)
           } else if count > 0 {
             buffer.removeFirst()
+            sides = sides.mapValues {
+              $0.position > 0 ? $0.offset(1) : $0
+            }
             buffer.append(element)
           }
         }

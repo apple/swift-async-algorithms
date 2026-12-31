@@ -621,12 +621,218 @@ final class TestShare: XCTestCase {
     XCTAssertEqual(results1, [1, 2, 3, 4, 5])
     XCTAssertEqual(results2, [])  // Should be empty since source is exhausted
   }
+
+  // MARK: - BufferingLatest Side Position Regression Tests
+
+  func test_share_bufferingLatest_fast_consumer_continues_while_slow_lags() async {
+    for limit in [1, 2, 3] {
+      let pulls = PullCounter()
+      let source = CountingSequence(count: 1_000, pulls: pulls)
+      let shared = source.share(bufferingPolicy: .bufferingLatest(limit))
+
+      var ahead = shared.makeAsyncIterator()
+      var behind = shared.makeAsyncIterator()
+
+      let aheadReads = limit + 3
+      var aheadValues = [Int]()
+      for _ in 0..<aheadReads {
+        if let value = await ahead.next(isolation: nil) {
+          aheadValues.append(value)
+        }
+      }
+
+      XCTAssertEqual(
+        aheadValues,
+        Array(1...aheadReads),
+        "Fast consumer should receive all pulled elements for bufferingLatest(\(limit))"
+      )
+      XCTAssertEqual(
+        pulls.value,
+        aheadReads,
+        "Base sequence should be pulled only on demand for bufferingLatest(\(limit))"
+      )
+
+      let nextAhead = await ahead.next(isolation: nil)
+      XCTAssertEqual(nextAhead, aheadReads + 1)
+      XCTAssertEqual(pulls.value, aheadReads + 1)
+
+      // Keep behind registered until assertions above complete, then verify it catches up
+      // without draining the entire base sequence.
+      let behindFirst = await behind.next(isolation: nil)
+      XCTAssertNotNil(behindFirst)
+      XCTAssertGreaterThanOrEqual(behindFirst ?? 0, aheadReads - limit + 2)
+      XCTAssertLessThanOrEqual(pulls.value, aheadReads + 2)
+    }
+
+    // Verify exact remaining window for a lagging consumer once a finite source finishes.
+    for limit in [1, 2, 3] {
+      let shared = Array(1...6).async.share(bufferingPolicy: .bufferingLatest(limit))
+      var ahead = shared.makeAsyncIterator()
+      var behind = shared.makeAsyncIterator()
+
+      var aheadValues = [Int]()
+      while let value = await ahead.next(isolation: nil) {
+        aheadValues.append(value)
+      }
+      var behindValues = [Int]()
+      while let value = await behind.next(isolation: nil) {
+        behindValues.append(value)
+      }
+
+      XCTAssertEqual(aheadValues, Array(1...6))
+      XCTAssertEqual(behindValues, Array((7 - limit)...6))
+    }
+  }
+
+  func test_share_bufferingLatest_three_consumers_preserve_relative_positions() async {
+    let pulls = PullCounter()
+    let source = CountingSequence(count: 3, pulls: pulls)
+    let shared = source.share(bufferingPolicy: .bufferingLatest(2))
+
+    var slow = shared.makeAsyncIterator()
+    var middle = shared.makeAsyncIterator()
+    var fast = shared.makeAsyncIterator()
+
+    let fast1 = await fast.next(isolation: nil)
+    let fast2 = await fast.next(isolation: nil)
+    let middle1 = await middle.next(isolation: nil)
+    XCTAssertEqual(fast1, 1)
+    XCTAssertEqual(fast2, 2)
+    XCTAssertEqual(middle1, 1)
+
+    // Pulling 3 evicts 1 from the 2-element buffer [1, 2] -> [2, 3].
+    let fast3 = await fast.next(isolation: nil)
+    let fastEnd = await fast.next(isolation: nil)
+    XCTAssertEqual(fast3, 3)
+    XCTAssertNil(fastEnd)
+
+    // Middle consumer was at position 1 (about to read 2) and must still receive 2, then 3.
+    var middleRest = [Int]()
+    while let value = await middle.next(isolation: nil) {
+      middleRest.append(value)
+    }
+    XCTAssertEqual(middleRest, [2, 3])
+
+    // Slow consumer was at position 0 and receives the remaining window [2, 3].
+    var slowValues = [Int]()
+    while let value = await slow.next(isolation: nil) {
+      slowValues.append(value)
+    }
+    XCTAssertEqual(slowValues, [2, 3])
+    XCTAssertEqual(pulls.value, 3)
+  }
+
+  func test_share_bufferingLatest_finishing_and_error_after_eviction() async {
+    // Normal completion after buffer evictions
+    let sharedFinite = [1, 2, 3, 4].async.share(bufferingPolicy: .bufferingLatest(2))
+    var fast = sharedFinite.makeAsyncIterator()
+    var slow = sharedFinite.makeAsyncIterator()
+
+    var fastValues = [Int]()
+    while let value = await fast.next(isolation: nil) {
+      fastValues.append(value)
+    }
+    var slowValues = [Int]()
+    while let value = await slow.next(isolation: nil) {
+      slowValues.append(value)
+    }
+
+    XCTAssertEqual(fastValues, [1, 2, 3, 4])
+    XCTAssertEqual(slowValues, [3, 4])
+
+    // Error propagation after buffer evictions
+    let throwingSource = [1, 2, 3, 4].async.map { value in
+      if value == 4 {
+        throw TestError.failure
+      }
+      return value
+    }
+    let sharedThrowing = throwingSource.share(bufferingPolicy: .bufferingLatest(2))
+    var fastThrowing = sharedThrowing.makeAsyncIterator()
+    var slowThrowing = sharedThrowing.makeAsyncIterator()
+
+    var fastThrowingValues = [Int]()
+    var fastError: Error?
+    do {
+      while let value = try await fastThrowing.next() {
+        fastThrowingValues.append(value)
+      }
+    } catch {
+      fastError = error
+    }
+
+    var slowThrowingValues = [Int]()
+    var slowError: Error?
+    do {
+      while let value = try await slowThrowing.next() {
+        slowThrowingValues.append(value)
+      }
+    } catch {
+      slowError = error
+    }
+
+    XCTAssertEqual(fastThrowingValues, [1, 2, 3])
+    XCTAssertEqual(fastError as? TestError, .failure)
+    XCTAssertEqual(slowThrowingValues, [2, 3])
+    XCTAssertEqual(slowError as? TestError, .failure)
+  }
+
+  func test_share_bufferingLatest_zero_limit_does_not_crash() async {
+    let shared = [1, 2, 3].async.share(bufferingPolicy: .bufferingLatest(0))
+    var ahead = shared.makeAsyncIterator()
+    var behind = shared.makeAsyncIterator()
+
+    let aheadValue = await ahead.next(isolation: nil)
+    let behindValue = await behind.next(isolation: nil)
+    XCTAssertNil(aheadValue)
+    XCTAssertNil(behindValue)
+  }
 }
 
 // MARK: - Helper Types
 
 private enum TestError: Error, Equatable {
   case failure
+}
+
+@available(macOS 15.0, *)
+private final class PullCounter: Sendable {
+  private let count = Mutex(0)
+
+  var value: Int {
+    count.withLock { $0 }
+  }
+
+  func increment() {
+    count.withLock { $0 += 1 }
+  }
+}
+
+@available(macOS 15.0, *)
+private struct CountingSequence: AsyncSequence, Sendable {
+  typealias Element = Int
+
+  let count: Int
+  let pulls: PullCounter
+
+  struct AsyncIterator: AsyncIteratorProtocol {
+    var current = 0
+    let count: Int
+    let pulls: PullCounter
+
+    mutating func next() async -> Int? {
+      guard current < count else {
+        return nil
+      }
+      current += 1
+      pulls.increment()
+      return current
+    }
+  }
+
+  func makeAsyncIterator() -> AsyncIterator {
+    AsyncIterator(count: count, pulls: pulls)
+  }
 }
 
 #endif
