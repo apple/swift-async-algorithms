@@ -328,6 +328,26 @@ final class TestBuffer: XCTestCase {
   }
 
   #if canImport(Darwin) || canImport(Glibc) || canImport(Musl) || canImport(Bionic) || canImport(wasi_pthread)
+  func test_given_a_failable_base_sequence_when_limit_is_0_then_nil_follows_the_failure() async throws {
+    for policy in [.bounded(0), .bufferingLatest(0), .bufferingOldest(0)] as [AsyncBufferSequencePolicy] {
+      let base = [1, 2, 3].async.map { try throwOn(2, $0) }
+      var iterator = base.buffer(policy: policy).makeAsyncIterator()
+
+      let first = try await iterator.next()
+      XCTAssertEqual(first, 1)
+
+      do {
+        _ = try await iterator.next()
+        XCTFail("The buffered sequence should throw")
+      } catch {
+        XCTAssertEqual(error as? Failure, Failure())
+      }
+
+      let pastFailure = try await iterator.next()
+      XCTAssertNil(pastFailure)
+    }
+  }
+
   func test_given_a_base_sequence_when_bounded_with_limit_0_then_the_policy_is_transparent() async {
     validate {
       "X-12-   34    -5|"

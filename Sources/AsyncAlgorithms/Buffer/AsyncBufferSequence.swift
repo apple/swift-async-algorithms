@@ -125,9 +125,9 @@ public struct AsyncBufferSequence<Base: AsyncSequence & Sendable>: AsyncSequence
     public mutating func next() async rethrows -> Element? {
       switch self.storageType {
       case .transparent(var iterator):
-        let element = try await iterator.next()
-        self.storageType = .transparent(iterator)
-        return element
+        // Also store the iterator when `next()` throws, so that a finished base stays finished.
+        defer { self.storageType = .transparent(iterator) }
+        return try await iterator.next()
       case .bounded(let storage):
         return try await storage.next().wrapped?._rethrowGet()
       case .unbounded(let storage):
